@@ -6,29 +6,36 @@ external dependencies and credentials.
 
 ## Validation
 
-Run the standard suite from a plugin checkout:
+On macOS, point `COMPUTER_MCP_TEST_HOST` at the shared prebuilt Host
+fixture for the revision in
+[.github/computer-mcp-host.sha](.github/computer-mcp-host.sha). Set
+`FORMATTER_EXECUTABLE` to an absolute path to the supported `swift-format`.
+Run the standard suite from the plugin checkout:
 
 ```sh
 /usr/bin/time -p bash scripts/test.sh
 ```
 
-CI runs the same command with `dist` as its output directory. It checks the
-Swift lockfile, lints Swift, builds the release exporter, tests its executable
-with recorded native input, validates the packaged declaration against a fake
-formatter, and builds the archive and receipt. CI repeats the Python checks
-and package build on Python 3.11. Use a fresh ignored output directory after
-changing a packaged file because the builder preserves a different existing
-archive.
+The suite checks the Swift lockfile, lints Swift, builds and tests the exporter,
+runs the portable package checks, and builds the archive and receipt. The
+shared Host fixture installs that archive, binds `formatter`, and invokes the
+advertised CLI command with the
+[formatter smoke input](Tests/Fixtures/formatter-smoke.json). CI provisions
+the fixture and formatter before running the same command with `dist` as its
+output directory. To verify an explicit prebuilt Host candidate, pass
+`--host-revision FULL_SHA` before the optional output directory.
+
+Run the portable suite with Python 3.11 or newer:
+
+```sh
+bash scripts/test-package.sh
+```
+
+Both commands accept an output directory and default to `.build/plugin-test`.
+Use a fresh ignored output directory after changing a packaged file because the
+builder preserves a different existing archive.
 
 ## Host verification
-
-The shared Host package smoke is a required CI gate.
-[The formatter smoke input](Tests/Fixtures/formatter-smoke.json) specifies one
-stdin format call and its exact result. Bind `formatter` to an absolute path
-to the supported executable and enable the `format` contribution. Use a clean
-project with caller Plugin use and Project write, and approve Project write for
-the provider. Discover the tool by the configured CLI registration and command
-`format`, then pass the fixture arguments with the selected project ID.
 
 Full interoperability runs against the public commit in
 [.github/computer-mcp-host.sha](.github/computer-mcp-host.sha) and the formatter

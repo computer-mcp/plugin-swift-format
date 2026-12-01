@@ -21,6 +21,26 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.13'
+      - name: Read pinned Host revision
+        id: smoke-host
+        shell: bash
+        run: |
+          revision=$(cat .github/computer-mcp-host.sha)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ && "$revision" != 0000000000000000000000000000000000000000 ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: computer-mcp/computer-mcp
+          ref: ${{ steps.smoke-host.outputs.revision }}
+          path: .agent/smoke-host
+          persist-credentials: false
+      - uses: ./.agent/smoke-host/.github/actions/provision-plugin-smoke
+      - name: Stage the supported formatter
+        shell: bash
+        run: |
+          formatter_directory="$RUNNER_TEMP/formatter-smoke"
+          bash scripts/stage-formatter.sh "$formatter_directory"
+          echo "FORMATTER_EXECUTABLE=$formatter_directory/swift-format" >> "$GITHUB_ENV"
       - name: Run standard plugin suite
         run: /usr/bin/time -p bash scripts/test.sh dist
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -42,9 +62,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Verify the oldest supported package interpreter
-        run: |
-          python3 -m unittest discover -s Tests -p 'test_*.py'
-          python3 scripts/build_package.py dist
+        run: bash scripts/test-package.sh dist
   interop-scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -81,17 +99,9 @@ jobs:
           python-version: '3.13'
       - name: Verify the archived plugin against pinned Host and formatter
         run: bash scripts/check_interop.sh
-  host-package-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require shared Host package smoke
-        run: |
-          echo "::error::Wire the Host-owned package smoke driver to Tests/Fixtures/formatter-smoke.json."
-          exit 1
   validate:
     if: always()
-    needs: [package, minimum-python, interop-scope, interop, host-package-smoke]
+    needs: [package, minimum-python, interop-scope, interop]
     uses: computer-mcp/github-workflows/.github/workflows/result.yml@fd25fcface41732fda099017c6945912366fc7c1
     with:
       needs-json: ${{ toJSON(needs) }}

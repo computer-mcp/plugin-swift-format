@@ -1,18 +1,30 @@
 {
-  "plugin": "swift-format",
-  "contribution": "format",
-  "command": "format",
-  "dependency": "formatter",
-  "arguments": {
-    "configuration": "{}",
-    "color_diagnostics": false,
-    "paths": ["-"],
-    "source": "let value=1\n"
+  "call": {
+    "kind": "cli",
+    "component": "format",
+    "tool": "format",
+    "arguments": {
+      "configuration": "{}",
+      "color_diagnostics": false,
+      "paths": [
+        "-"
+      ],
+      "source": "let value=1\n"
+    }
   },
   "expected": {
-    "exit_code": 0,
-    "stdout": "let value = 1\n",
-    "stderr": "",
-    "timed_out": false
+    "isError": false,
+    "structuredContent": {
+      "result": {
+        "exit_code": 0,
+        "stdout": {
+          "data": "let value = 1\n"
+        },
+        "stderr": {
+          "data": ""
+        },
+        "timed_out": false
+      }
+    }
   }
 }

@@ -18,7 +18,7 @@ BUILDER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILDER)
 
 NATIVE_HELP = ROOT / "Tests/ExportSwiftFormatTreeTests/Fixtures/native-help.json"
-SMOKE = json.loads((ROOT / "Tests/Fixtures/formatter-smoke.json").read_text())
+SMOKE_CALL = json.loads((ROOT / "Tests/Fixtures/formatter-smoke.json").read_text())["call"]
 
 
 def encode_fixture_call(command, arguments):
@@ -92,10 +92,10 @@ class PackageTests(unittest.TestCase):
     def test_packaged_binding_dispatches_declared_checks_arguments_and_stdin(self):
         manifest, tree = self.packaged_binding()
         dependency, = manifest["dependencies"]
-        self.assertEqual(dependency["id"], SMOKE["dependency"])
+        self.assertEqual(dependency["id"], "formatter")
         self.assertEqual(dependency["commands"], ["swift-format"])
         contribution, = manifest["cli"]
-        self.assertEqual(contribution["id"], SMOKE["contribution"])
+        self.assertEqual(contribution["id"], SMOKE_CALL["component"])
         self.assertEqual(contribution["executable"], {"dependency": dependency["id"]})
         checks = tree["executable_checks"]
         self.assertEqual(checks, [
@@ -107,8 +107,9 @@ class PackageTests(unittest.TestCase):
         source = "let café=1\n"
         filename = "-x y;$.swift"
         cases = [
-            (SMOKE["command"], SMOKE["arguments"],
-             ["format", "--configuration={}", "--no-color-diagnostics", "--", "-"], "let value=1\n"),
+            (SMOKE_CALL["tool"], SMOKE_CALL["arguments"],
+             ["format", "--configuration={}", "--no-color-diagnostics", "--", "-"],
+             SMOKE_CALL["arguments"]["source"]),
             ("root", {"offsets": ["0:3", "7:9"], "paths": [filename]},
              ["--offsets=0:3", "--offsets=7:9", "--", filename], ""),
             ("lint", {"paths": ["-"], "source": source, "color_diagnostics": True, "strict": True},
@@ -155,7 +156,7 @@ else:
     def packaged_binding(self):
         with zipfile.ZipFile(io.BytesIO(BUILDER.package_bytes(ROOT)[0])) as archive:
             manifest = tomllib.loads(archive.read("computer-mcp-plugin.toml").decode())
-            self.assertEqual(manifest["id"], SMOKE["plugin"])
+            self.assertEqual(manifest["id"], "swift-format")
             contribution, = manifest["cli"]
             self.assertEqual(contribution["tree"]["kind"], "file")
             return manifest, json.loads(archive.read(contribution["tree"]["path"]))

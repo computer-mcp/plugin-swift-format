@@ -8,17 +8,8 @@ host_revision=$(cat .github/computer-mcp-host.sha)
 
 workspace=$(mktemp -d "${RUNNER_TEMP:?Run on a macOS Actions runner}/formatter-interop.XXXXXXXX")
 trap 'rm -rf "$workspace"' EXIT
-version=$(python3 -c 'import json; print(json.load(open("cli-tree.json"))["executable_version"])')
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-toolchain="swift-$version-RELEASE"
-url="https://download.swift.org/swift-$version-release/xcode/$toolchain/$toolchain-osx.pkg"
-curl --fail --silent --show-error --location --retry 2 --output "$workspace/swift.pkg" "$url"
-signature=$(pkgutil --check-signature "$workspace/swift.pkg")
-echo "$signature"
-grep -Fq 'Developer ID Installer: Swift Open Source (V9AUD2URP3)' <<< "$signature"
-pkgutil --expand-full "$workspace/swift.pkg" "$workspace/swift"
-formatter=$(find "$workspace/swift" -type f -path "*/usr/bin/swift-format")
-test -x "$formatter"
+bash scripts/stage-formatter.sh "$workspace/formatter"
+formatter="$workspace/formatter/swift-format"
 
 host="$workspace/host"
 git init "$host"

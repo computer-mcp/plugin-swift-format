@@ -69,7 +69,7 @@ The exporter regenerates `cli-tree.json` from verified native input; the
 generation command is in [the manual](../../README.md#regenerate-the-interface).
 Its Swift tests cover generation from recorded help. The [standard suite](../../CONTRIBUTING.md#validation) checks the SwiftPM lockfile
 and strict formatting, builds the release exporter, runs Swift and Python
-tests, and builds the archive.
+tests, builds the archive, and uses that archive in the shared Host smoke.
 
 ## Candidate, Acceptance and Publication
 
