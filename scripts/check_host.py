@@ -117,7 +117,8 @@ def run(args):
         with target.open("xb") as destination:
             created = True
             destination.write(source.read_bytes())
-        run_process(["/usr/bin/swift", "test", "--build-system", "native", "--no-parallel",
+        run_process(["/usr/bin/swift", "test", "--build-system", "swiftbuild",
+                     "--test-product", "ComputerMCPMacOSTests", "--no-parallel",
                      "--filter", "SwiftFormatHostIntegrationTests"], args.host_source,
                     environment, output / "swift-test.log", args.timeout)
         observed = json.loads(evidence.read_text())

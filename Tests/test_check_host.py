@@ -49,8 +49,8 @@ class DriverTests(unittest.TestCase):
     def test_success_runs_explicit_host_and_removes_fixture(self):
         def runner(command, cwd, environment, log, timeout):
             self.assertEqual(cwd, self.host)
-            self.assertEqual(command, ["/usr/bin/swift", "test", "--build-system", "native",
-                                      "--no-parallel", "--filter", "SwiftFormatHostIntegrationTests"])
+            self.assertEqual(command, ["/usr/bin/swift", "test", "--build-system", "swiftbuild",
+                                      "--test-product", "ComputerMCPMacOSTests", "--no-parallel", "--filter", "SwiftFormatHostIntegrationTests"])
             self.assertEqual(self.target.read_bytes(), self.source.read_bytes())
             self.assertEqual(environment["COMPUTER_MCP_FORMATTER_PLUGIN"], str(self.plugin))
             self.assertNotIn("COMPUTER_MCP_FORMATTER_EXECUTABLE", environment)

@@ -31,12 +31,13 @@ struct SwiftFormatHostIntegrationTests {
     let mode = try #require(environment["COMPUTER_MCP_FORMATTER_MODE"])
     let cases: [String]
     if mode == "deterministic" {
-      try await admission(package)
+      async let admissionChecks: Void = admission(package)
       try await withFormatterHarness(package, phase: "deterministic", outsideTargets: true) { h in
         try await formatterPhase("binding") { try await binding(h) }
         try await formatterPhase("boundaries") { try await boundaries(h) }
         try await formatterPhase("revocation") { try await revocation(h) }
       }
+      try await admissionChecks
       cases = ["admission", "binding", "boundaries", "revocation", "cleanup"]
     } else {
       try #require(mode == "native")
