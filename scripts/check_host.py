@@ -13,7 +13,12 @@ import tempfile
 import zipfile
 
 FIXTURE = "SwiftFormatHostIntegrationTests.swift"
-CASES = {"format", "lint", "help", "configuration", "outside", "cleanup"}
+NATIVE_HELP = "Tests/ExportSwiftFormatTreeTests/Fixtures/native-help.json"
+CASES = {
+    "format", "lint", "help", "configuration", "outside", "cleanup",
+    "caller-write", "provider-write", "plugin-use", "provider-approval",
+    "binding-version", "binding-export", "provider-revocation",
+}
 
 
 def digest(path):
@@ -98,8 +103,9 @@ def run(args):
         raise ValueError("Host test directory is missing or the consumer fixture already exists")
     if not args.formatter.is_file() or not os.access(args.formatter, os.X_OK):
         raise ValueError("Native verification requires an executable --formatter input")
+    native_help = args.plugin_source / NATIVE_HELP
     inputs = [source, args.plugin_source / "computer-mcp-plugin.toml",
-              args.plugin_source / "cli-tree.json", args.formatter]
+              args.plugin_source / "cli-tree.json", native_help, args.formatter]
     before = {str(path): digest(path) for path in inputs}
     output = args.plugin_source / ".build/host-check" / "native"
     if not git(args.plugin_source, "check-ignore", str(output / "receipt.json")):
@@ -115,6 +121,7 @@ def run(args):
             "COMPUTER_MCP_FORMATTER_PLUGIN": str(package),
             "COMPUTER_MCP_FORMATTER_EVIDENCE": str(evidence),
             "COMPUTER_MCP_FORMATTER_EXECUTABLE": str(args.formatter),
+            "COMPUTER_MCP_FORMATTER_NATIVE_HELP": str(native_help),
         })
         created = False
         try:

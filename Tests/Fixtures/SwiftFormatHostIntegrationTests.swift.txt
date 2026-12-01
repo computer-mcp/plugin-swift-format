@@ -1,5 +1,6 @@
 import ComputerMCPMacOS
 import ComputerMCPPermissions
+import ComputerMCPSandbox
 import ComputerMCPTestSupport
 import CryptoKit
 import Foundation
@@ -18,14 +19,156 @@ struct SwiftFormatHostIntegrationTests {
     let package = try PluginPackage.load(at: root)
     let executable = URL(
       fileURLWithPath: try #require(environment["COMPUTER_MCP_FORMATTER_EXECUTABLE"]))
-    try await withFormatterHarness(package, executable: executable) { h in
+    let formatName = try await withFormatterHarness(
+      package, binding: .native(executable), outsideTargets: true
+    ) { h in
       try await native(h)
+      return try h.toolName("format")
+    }
+    let nativeHelp = try Data(
+      contentsOf: URL(
+        fileURLWithPath: try #require(environment["COMPUTER_MCP_FORMATTER_NATIVE_HELP"])))
+    for (phase, access) in [
+      ("caller-write", FormatterAccess(caller: .read)),
+      ("provider-write", FormatterAccess(provider: .read)),
+      ("plugin-use", FormatterAccess(pluginUse: false)),
+    ] {
+      try await withFormatterHarness(
+        package, binding: .native(executable), phase: phase, access: access
+      ) { h in
+        try await rejectsWithoutAdmission(h)
+      }
+    }
+    try await withFormatterHarness(
+      package, binding: .native(executable), phase: "provider-approval",
+      access: .init(provider: nil)
+    ) { h in
+      try await rejectsUnavailableProvider(h, toolName: formatName)
+    }
+    try await withFormatterHarness(package, binding: .probe(nativeHelp), phase: "probe") { h in
+      try await checksBeforeDispatch(h)
+      try await revokesRunningCommand(h, package: package)
     }
     let evidence = URL(
       fileURLWithPath: try #require(environment["COMPUTER_MCP_FORMATTER_EVIDENCE"]))
     try JSONSerialization.data(withJSONObject: [
-      "cases": ["format", "lint", "help", "configuration", "outside", "cleanup"]
+      "cases": [
+        "format", "lint", "help", "configuration", "outside", "cleanup",
+        "caller-write", "provider-write", "plugin-use", "provider-approval",
+        "binding-version", "binding-export", "provider-revocation",
+      ]
     ]).write(to: evidence, options: .atomic)
+  }
+
+  private func rejectsWithoutAdmission(_ h: FormatterHarness) async throws {
+    let tools = try h.tools()
+    try #require(tools.count == 5)
+    let before = h.base.observations.members.count
+    for tool in tools {
+      for arguments: [String: JSONValue] in [[:], ["help": .bool(true)]] {
+        await #expect(throws: GatewayPermissionCallError.self) {
+          try await h.callTool(tool.name, arguments)
+        }
+        #expect(h.base.observations.members.count == before)
+      }
+    }
+  }
+
+  private func rejectsUnavailableProvider(_ h: FormatterHarness, toolName: String) async throws {
+    let before = h.base.observations.members.count
+    do {
+      _ = try await h.callTool(toolName, [:])
+      Issue.record("A formatter without current provider approval admitted a command")
+    } catch {
+      if let error = error as? GatewayToolError {
+        switch error {
+        case .unknownTool, .disabled: break
+        default: Issue.record("Unexpected tool error: \(error)")
+        }
+      } else {
+        #expect(
+          error is GatewayPermissionCallError
+            || (error as? GatewayPermissionError) == .invalidBinding)
+      }
+    }
+    #expect(h.base.observations.members.count == before)
+  }
+
+  private func checksBeforeDispatch(_ h: FormatterHarness) async throws {
+    let container = try h.base.database.prepareProviderContainer(.package("swift-format"))
+    let home = URL(fileURLWithPath: try container.sandbox.home.value)
+    func count(_ name: String) -> Int {
+      (try? Data(contentsOf: home.appendingPathComponent(name)).count) ?? 0
+    }
+    for mode in ["bad-version", "bad-export"] {
+      try h.setMode(mode)
+      let versions = count("version-check")
+      let exports = count("export-check")
+      do {
+        let result = try await h.call("format", [:])
+        #expect(result.objectValue?["isError"] == .bool(true))
+      } catch {
+        #expect(String(describing: error).contains("failed its compatibility check"))
+      }
+      #expect(!h.hasMarker("target-dispatched"))
+      #expect(count("version-check") == versions + 1)
+      #expect(count("export-check") == exports + (mode == "bad-export" ? 1 : 0))
+    }
+    try h.setMode("normal")
+    try #require(try await h.call("format", [:]).objectValue?["isError"] == .bool(false))
+    try #require(h.hasMarker("target-dispatched"))
+    try FileManager.default.removeItem(at: h.worktree.appendingPathComponent("target-dispatched"))
+  }
+
+  private func revokesRunningCommand(_ h: FormatterHarness, package: PluginPackage) async throws {
+    try h.setMode("hold")
+    let name = try h.toolName("format")
+    let task = Task { try await h.callTool(name, [:]) }
+    let retired: [any ExecutionOwnership]
+    do {
+      let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+      while !h.hasMarker("ready"), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      try #require(h.hasMarker("ready"))
+      retired = h.base.observations.ownerships
+      var commandIsRunning = false
+      for ownership in retired {
+        if try await !ownership.members().isEmpty { commandIsRunning = true }
+      }
+      try #require(commandIsRunning)
+      let owner = try GatewayPermissionOwner(
+        context: .init(
+          caller: .localApp, profileID: .localAdmin, trustedPrincipalID: "formatter-test-owner"),
+        validate: {})
+      let service = h.gateway.permissionRuntime.service
+      let view = try service.view(owner: owner)
+      let approval = try #require(view.providers.first { $0.identity == .package("swift-format") })
+      _ = try service.revokeProvider(
+        approval.identity, owner: owner, expectedProviderRevision: approval.revision,
+        expectedRevision: view.revision)
+      try await h.gateway.permissionRuntime.coordinator.reconcile()
+      for ownership in retired { try #require(try await ownership.members().isEmpty) }
+      if case .success(let response) = await task.result {
+        #expect(response.objectValue?["isError"] == .bool(true))
+      }
+      #expect(!h.hasMarker("finished"))
+    } catch {
+      task.cancel()
+      _ = await task.result
+      throw error
+    }
+    try FileManager.default.removeItem(at: h.worktree.appendingPathComponent("target-dispatched"))
+    try await rejectsUnavailableProvider(h, toolName: name)
+    #expect(!h.hasMarker("target-dispatched"))
+    try h.setMode("normal")
+    try fixtureApprovePlugin(
+      package, database: h.base.database, runtime: h.gateway.permissionRuntime,
+      permissions: fixturePermissions([.project("fixture"): .granted(.write)]))
+    try await h.gateway.refreshTools(context: .empty)
+    try #require(try await h.call("format", [:]).objectValue?["isError"] == .bool(false))
+    #expect(h.hasMarker("target-dispatched"))
+    for ownership in retired { #expect(try await ownership.members().isEmpty) }
   }
 
   private func native(_ h: FormatterHarness) async throws {
@@ -203,25 +346,48 @@ private func formatterPhase<Result>(
   return try await operation()
 }
 
-private func withFormatterHarness(
-  _ package: PluginPackage, executable: URL, operation: (FormatterHarness) async throws -> Void
-) async throws {
-  let h = try await formatterPhase("native setup") {
-    try await FormatterHarness.make(package, executable: executable)
+private struct FormatterAccess {
+  var caller: PermissionValue = .write
+  var provider: PermissionValue? = .write
+  var pluginUse = true
+}
+
+private enum FormatterBinding {
+  case native(URL)
+  case probe(Data)
+
+  func executable(in root: URL) throws -> URL {
+    switch self {
+    case .native(let executable): return executable
+    case .probe(let help): return try compileFormatterProbe(help: help, in: root)
+    }
+  }
+}
+
+private func withFormatterHarness<Result>(
+  _ package: PluginPackage, binding: FormatterBinding, phase: String = "native",
+  access: FormatterAccess = .init(), outsideTargets: Bool = false,
+  operation: (FormatterHarness) async throws -> Result
+) async throws -> Result {
+  let h = try await formatterPhase("\(phase) setup") {
+    try await FormatterHarness.make(
+      package, binding: binding, access: access, outsideTargets: outsideTargets)
   }
   // Join cleanup even when the test task has already been cancelled.
   func close() async throws {
-    try await formatterPhase("native cleanup") {
+    try await formatterPhase("\(phase) cleanup") {
       try await Task { try await h.close() }.value
     }
   }
+  let result: Result
   do {
-    try await formatterPhase("native execution") { try await operation(h) }
+    result = try await formatterPhase("\(phase) execution") { try await operation(h) }
   } catch {
     do { try await close() } catch { Issue.record("Consumer cleanup failed: \(error)") }
     throw error
   }
   try await close()
+  return result
 }
 
 private final class FormatterHarness: @unchecked Sendable {
@@ -247,7 +413,8 @@ private final class FormatterHarness: @unchecked Sendable {
   }
 
   static func make(
-    _ package: PluginPackage, executable: URL
+    _ package: PluginPackage, binding: FormatterBinding, access: FormatterAccess,
+    outsideTargets: Bool
   ) async throws -> FormatterHarness {
     let base = try FixedHostFixture(fullAccess: false, lifecycle: true)
     let lifecycle = GatewayStandaloneGenerations(base.runtime)
@@ -257,7 +424,7 @@ private final class FormatterHarness: @unchecked Sendable {
     var pendingGateway: GatewayRuntime?
     do {
       try await base.initializeRepository()
-      for name in ["formatter", "sibling"] {
+      for name in outsideTargets ? ["formatter", "sibling"] : ["formatter"] {
         let response = try await lifecycle.callToolForMCPAsync(
           name: "git.worktree_add", arguments: .object(["name": .string(name)]),
           context: .init(session: base.session))
@@ -268,35 +435,38 @@ private final class FormatterHarness: @unchecked Sendable {
         projects.append(try #require(result["project_id"]?.stringValue))
         paths.append(URL(fileURLWithPath: try #require(result["path"]?.stringValue)))
       }
-      let foreign = try base.database.prepareProviderContainer(.package("foreign"))
-      let foreignSandbox = try foreign.sandbox
-      let outside = [
-        base.project.appendingPathComponent("outside.swift"),
-        paths[1].appendingPathComponent("outside.swift"),
-        base.root.appendingPathComponent("host-secret"),
-        URL(fileURLWithPath: foreignSandbox.state.value).appendingPathComponent("outside.swift"),
-      ]
-      for path in outside { try Data("sentinel".utf8).write(to: path) }
-      try FileManager.default.createSymbolicLink(
-        at: paths[0].appendingPathComponent("escape.swift"), withDestinationURL: outside[0])
+      var outside: [URL] = []
+      if outsideTargets {
+        let foreign = try base.database.prepareProviderContainer(.package("foreign"))
+        let foreignSandbox = try foreign.sandbox
+        outside = [
+          base.project.appendingPathComponent("outside.swift"),
+          paths[1].appendingPathComponent("outside.swift"),
+          base.root.appendingPathComponent("host-secret"),
+          URL(fileURLWithPath: foreignSandbox.state.value).appendingPathComponent("outside.swift"),
+        ]
+        for path in outside { try Data("sentinel".utf8).write(to: path) }
+        try FileManager.default.createSymbolicLink(
+          at: paths[0].appendingPathComponent("escape.swift"), withDestinationURL: outside[0])
+      }
 
       let plugin = try PluginResolver.resolve(
         package: package, source: .init(kind: .development, root: package.root),
         settings: .init(
           enabled: true, cli: ["format": .init(registrationID: "formatter-consumer")]),
-        dependencyExecutables: ["formatter": executable],
+        dependencyExecutables: ["formatter": binding.executable(in: base.root)],
         hostVersion: PluginVersion(ComputerMCPCLI.version), architecture: PluginHost.architecture)
       try #require(plugin.diagnostics.isEmpty && plugin.cliCommands.count == 1)
       let consumerProfileID = try #require(GatewayProfileID(rawValue: "formatter-consumer"))
       let lifecycleProfile = try #require(
         base.database.profiles().first { $0.id == base.configuration.runtime.profileID })
       try #require(consumerProfileID != lifecycleProfile.id && consumerProfileID != .localAdmin)
-      let permissions = fixturePermissions([
-        .project("fixture"): .granted(.write),
-        .plugin("swift-format"): .granted(.use),
+      var permissions = fixturePermissions([
+        .project("fixture"): .granted(access.caller),
         // Host catalog metadata needs Machine information independently of native CLI access.
         .machineInformation: .granted(.access),
       ])
+      if access.pluginUse { try permissions.set(.granted(.use), for: .plugin("swift-format")) }
       let consumerProfile = ProfileGrant(
         id: consumerProfileID, permissions: permissions, allowedCallers: [.localCLI])
       let configuration = GatewayConfiguration(
@@ -315,9 +485,11 @@ private final class FormatterHarness: @unchecked Sendable {
       let retainedLifecycleProfile = try #require(
         base.database.profiles().first { $0.id == lifecycleProfile.id })
       try #require(retainedLifecycleProfile == lifecycleProfile)
-      try fixtureApprovePlugin(
-        package, database: base.database, runtime: gateway.permissionRuntime,
-        permissions: fixturePermissions([.project("fixture"): .granted(.write)]))
+      if let provider = access.provider {
+        try fixtureApprovePlugin(
+          package, database: base.database, runtime: gateway.permissionRuntime,
+          permissions: fixturePermissions([.project("fixture"): .granted(provider)]))
+      }
       return FormatterHarness(
         base: base, lifecycle: lifecycle, gateway: gateway, worktree: paths[0],
         projects: projects, worktreePaths: paths, outside: outside)
@@ -340,12 +512,27 @@ private final class FormatterHarness: @unchecked Sendable {
   }
 
   func call(_ command: String, _ arguments: [String: JSONValue]) async throws -> JSONValue {
+    try await callTool(toolName(command), arguments)
+  }
+
+  func toolName(_ command: String) throws -> String {
     let tool = try #require(
       try tools().first {
         $0.meta?.objectValue?["cli"]?.objectValue?["command"] == .string(command)
       })
-    return try await gateway.callToolAsync(
-      name: tool.name, arguments: .object(arguments), context: .empty)
+    return tool.name
+  }
+
+  func callTool(_ name: String, _ arguments: [String: JSONValue]) async throws -> JSONValue {
+    try await gateway.callToolAsync(name: name, arguments: .object(arguments), context: .empty)
+  }
+
+  func setMode(_ mode: String) throws {
+    try Data(mode.utf8).write(to: worktree.appendingPathComponent("probe-mode"), options: .atomic)
+  }
+
+  func hasMarker(_ name: String) -> Bool {
+    FileManager.default.fileExists(atPath: worktree.appendingPathComponent(name).path)
   }
 
   func close() async throws {
@@ -387,4 +574,65 @@ private func cleanupFormatterFixture(
     try #require(try await ownership.members().isEmpty)
   }
   try FileManager.default.removeItem(at: base.root)
+}
+
+private func compileFormatterProbe(help: Data, in root: URL) throws -> URL {
+  let bytes = help.map(String.init).joined(separator: ",")
+  let source = root.appendingPathComponent("formatter-probe.c")
+  try #"""
+  #include <fcntl.h>
+  #include <stdio.h>
+  #include <stdlib.h>
+  #include <string.h>
+  #include <unistd.h>
+
+  static const unsigned char native_help[] = {\#(bytes)};
+
+  static int mark(const char *directory, const char *name) {
+    char path[8192];
+    if (!directory) return -1;
+    snprintf(path, sizeof(path), "%s/%s", directory, name);
+    int fd = open(path, O_CREAT | O_WRONLY | O_APPEND, 0600);
+    if (fd < 0) return -1;
+    int ok = write(fd, "x", 1) == 1;
+    close(fd);
+    return ok ? 0 : -1;
+  }
+
+  int main(int argc, char **argv) {
+    char mode[64] = "normal";
+    FILE *control = fopen("probe-mode", "r");
+    if (control) {
+      int ok = fgets(mode, sizeof(mode), control) != NULL;
+      fclose(control);
+      if (!ok) return 90;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+      if (mark(getenv("HOME"), "version-check")) return 91;
+      puts(!strcmp(mode, "bad-version") ? "incompatible" : "6.3.1");
+      return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--experimental-dump-help")) {
+      if (mark(getenv("HOME"), "export-check")) return 92;
+      fwrite(native_help, 1, sizeof(native_help), stdout);
+      if (!strcmp(mode, "bad-export")) putchar(' ');
+      return 0;
+    }
+    if (mark(".", "target-dispatched")) return 93;
+    if (!strcmp(mode, "hold")) {
+      if (mark(".", "ready")) return 94;
+      sleep(15);
+      if (mark(".", "finished")) return 95;
+    }
+    return 0;
+  }
+  """#.write(to: source, atomically: true, encoding: .utf8)
+  let executable = root.appendingPathComponent("formatter-probe")
+  let compiler = Process()
+  compiler.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+  compiler.arguments = ["-Wall", "-Werror", source.path, "-o", executable.path]
+  try compiler.run()
+  compiler.waitUntilExit()
+  try #require(compiler.terminationStatus == 0)
+  return executable
 }

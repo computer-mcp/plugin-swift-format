@@ -32,6 +32,9 @@ class DriverTests(unittest.TestCase):
         self.target = self.host / "Tests/ComputerMCPMacOSTests" / DRIVER.FIXTURE
         for name in ("computer-mcp-plugin.toml", "cli-tree.json"):
             (self.plugin / name).write_text("unchanged input")
+        self.native_help = self.plugin / DRIVER.NATIVE_HELP
+        self.native_help.parent.mkdir(parents=True)
+        self.native_help.write_text("native interface fixture")
         self.formatter = self.root / "formatter"
         self.formatter.touch(mode=0o700)
         self.args = argparse.Namespace(host_source=self.host, host_sha="a" * 40,
@@ -63,6 +66,7 @@ class DriverTests(unittest.TestCase):
             self.assertEqual(self.target.read_bytes(), self.source.read_bytes())
             self.assertEqual(environment["COMPUTER_MCP_FORMATTER_PLUGIN"], str(self.plugin))
             self.assertEqual(environment["COMPUTER_MCP_FORMATTER_EXECUTABLE"], str(self.formatter))
+            self.assertEqual(environment["COMPUTER_MCP_FORMATTER_NATIVE_HELP"], str(self.native_help))
             self.assertEqual(log, self.output / "swift-test.log")
             self.assertEqual(Path(environment["COMPUTER_MCP_FORMATTER_EVIDENCE"]),
                              self.output / "cases.json")
@@ -75,13 +79,14 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(receipt["cleanup"], "confirmed")
         self.assertEqual(receipt["archive_sha256"], "archive-digest")
         self.assertEqual(receipt["inputs_sha256"][str(self.source)], DRIVER.digest(self.source))
+        self.assertEqual(receipt["inputs_sha256"][str(self.native_help)], DRIVER.digest(self.native_help))
 
     def test_missing_or_incomplete_evidence_is_not_a_pass(self):
         for kind in ("missing", "incomplete"):
             with self.subTest(kind=kind):
                 def runner(command, cwd, environment, log, timeout):
                     if kind == "incomplete":
-                        self.evidence(environment, ["format"])
+                        self.evidence(environment, DRIVER.CASES - {"provider-revocation"})
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     self.execute(runner)
                 self.assertFalse(self.target.exists())

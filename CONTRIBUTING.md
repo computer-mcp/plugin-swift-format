@@ -57,8 +57,12 @@ python3 -B scripts/check_host.py \
 The driver builds and opens the candidate package, temporarily adds the
 consumer fixture to the Host test target, and runs the Host's native SwiftPM
 build. The native cases exercise format, lint, help, configuration and
-outside-worktree behavior in a Host-created project. A receipt records the
-candidate SHAs, archive digest, completed cases and successful cleanup under
+outside-worktree behavior in a Host-created project. They also verify that
+the caller and provider each need Project write, the caller needs Plugin use,
+and provider approval is required before dispatch. A formatter probe checks
+that version and native-export mismatches stop dispatch and that revocation
+reaps an in-flight call before a fresh approval can admit another. A receipt
+records the candidate SHAs, archive digest, completed cases and successful cleanup under
 `.build/host-check/native/`. Missing cases, changed inputs, process failures
 and timeouts fail the check. If a timeout interrupts cleanup, preserve the
 fixture root named in the log for Host execution recovery.
