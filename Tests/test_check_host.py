@@ -44,7 +44,7 @@ class DriverTests(unittest.TestCase):
             return runner(command, cwd, environment, log, timeout)
 
         with patch.object(DRIVER, "verify_source"), patch.object(DRIVER, "git", return_value="ignored"), \
-                patch.object(DRIVER, "run_process", side_effect=runner), \
+                patch.object(DRIVER, "run_process", side_effect=run_command), \
                 contextlib.redirect_stdout(io.StringIO()):
             DRIVER.run(self.args)
 
