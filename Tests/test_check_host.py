@@ -37,6 +37,12 @@ class DriverTests(unittest.TestCase):
                                        formatter=None, mode="deterministic", timeout=2)
 
     def execute(self, runner):
+        def run_command(command, cwd, environment, log, timeout):
+            if command[1] == "build":
+                self.assertEqual(command[-2:], ["--product", "computer-mcp-execution-bootstrap"])
+                return
+            return runner(command, cwd, environment, log, timeout)
+
         with patch.object(DRIVER, "verify_source"), patch.object(DRIVER, "git", return_value="ignored"), \
                 patch.object(DRIVER, "run_process", side_effect=runner), \
                 contextlib.redirect_stdout(io.StringIO()):

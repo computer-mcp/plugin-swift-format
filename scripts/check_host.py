@@ -117,6 +117,10 @@ def run(args):
         with target.open("xb") as destination:
             created = True
             destination.write(source.read_bytes())
+        # The pinned Host discovers its process launcher beside the test products.
+        run_process(["/usr/bin/swift", "build", "--build-system", "swiftbuild",
+                     "--product", "computer-mcp-execution-bootstrap"], args.host_source,
+                    environment, output / "bootstrap-build.log", args.timeout)
         run_process(["/usr/bin/swift", "test", "--build-system", "swiftbuild",
                      "--test-product", "ComputerMCPMacOSTests", "--no-parallel",
                      "--filter", "SwiftFormatHostIntegrationTests"], args.host_source,
