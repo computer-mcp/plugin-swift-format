@@ -138,7 +138,8 @@ The [documentation index](Documentation/README.md) covers the architecture, the
 [interface](Documentation/Reference/Interface.md) and the
 [release process](Documentation/Reference/Release.md). CI validates the exporter and the package
 on pull requests, `master` pushes and manual runs, and repeats the package tests and build on
-Python 3.11. Its downloadable workflow artifacts are validation outputs, not a public plugin
+Python 3.11. [Host verification](CONTRIBUTING.md#host-verification) describes the package smoke
+and full interoperability gate. Its downloadable workflow artifacts are validation outputs, not a public plugin
 release.
 
 ## Contributing

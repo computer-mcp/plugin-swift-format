@@ -17,10 +17,38 @@ SPEC = importlib.util.spec_from_file_location("build_package", ROOT / "scripts/b
 BUILDER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BUILDER)
 
+NATIVE_HELP = ROOT / "Tests/ExportSwiftFormatTreeTests/Fixtures/native-help.json"
+SMOKE = json.loads((ROOT / "Tests/Fixtures/formatter-smoke.json").read_text())
+
+
+def encode_fixture_call(command, arguments):
+    """Project the documented token forms used by the fixture calls."""
+    assert set(arguments) <= {parameter["name"] for parameter in command["parameters"]}
+    argv = []
+    for token in command["argv"]:
+        kind = token["kind"]
+        if kind == "literal":
+            argv.append(token["value"])
+            continue
+        if token["parameter"] not in arguments:
+            continue
+        value = arguments[token["parameter"]]
+        values = value if isinstance(value, list) else [value]
+        if kind == "flag":
+            argv.append(token["flag"] if value else token["inverse"])
+        elif kind == "option" and token["style"] == "equals":
+            argv.extend(f'{token["flag"]}={item}' for item in values)
+        elif kind == "positional":
+            argv.extend(values)
+        else:
+            raise AssertionError(f"Unexpected token for the fixture call: {token}")
+    stdin = command.get("stdin")
+    return argv, arguments.get(stdin["parameter"], "").encode(stdin["encoding"]) if stdin else b""
+
 
 class PackageTests(unittest.TestCase):
-    def test_project_write_declaration_and_original_executable_checks(self):
-        manifest = tomllib.loads((ROOT / "computer-mcp-plugin.toml").read_text())
+    def test_archive_declares_the_formatter_runtime_contract(self):
+        manifest, tree = self.packaged_binding()
         self.assertEqual(len(manifest["permissions"]), 1)
         permission = manifest["permissions"][0]
         self.assertEqual((permission["id"], permission["access"]), ("project", "write"))
@@ -30,15 +58,107 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("full_access", manifest["sandbox"])
         self.assertNotIn("read_exceptions", manifest["sandbox"])
         self.assertNotIn("mcp", manifest)
-        self.assertEqual(manifest["cli"][0]["executable"], {"dependency": "formatter"})
-        raw = (ROOT / "cli-tree.json").read_bytes()
-        self.assertEqual(hashlib.sha256(raw).hexdigest(),
-                         "60b91b936d1bc388246a08ab18d935dd29833f73744cc8ff0aa8bb7d19383c3b")
-        self.assertEqual(json.loads(raw)["executable_checks"], [
+        self.assertEqual(tree["coverage"], "partial")
+        self.assertEqual(tree["executable_version"], "6.3.1")
+
+        native = json.loads(NATIVE_HELP.read_bytes())["command"]
+        children = {node["commandName"]: node for node in native["subcommands"]}
+        commands = {node["id"]: node for node in tree["commands"]}
+        self.assertCountEqual([node["id"] for node in tree["commands"]],
+                              ["root", "format", "lint", "help", "dump_configuration"])
+        for name, node in commands.items():
+            path = [] if name == "root" else [name.replace("_", "-")]
+            self.assertEqual(node["path"], path)
+            observed = native["arguments"] + children["format"]["arguments"] if not path else (
+                children[path[0]]["arguments"])
+            expected = {argument["valueName"].replace("-", "_") for argument in observed}
+            parameters = {parameter["name"]: parameter for parameter in node["parameters"]}
+            if name in {"root", "format", "lint"}:
+                expected.remove("no_color_diagnostics")
+                expected.add("source")
+                self.assertEqual(node["stdin"], {"parameter": "source", "encoding": "utf8"})
+                self.assertNotIn("default", parameters["color_diagnostics"])
+            if name == "format":
+                self.assertEqual(parameters["offsets"]["schema"],
+                                 {"type": "array", "items": {"type": "string"}})
+                self.assertEqual(parameters["offsets"]["default"], [])
+            self.assertCountEqual([parameter["name"] for parameter in node["parameters"]], expected)
+        dump = commands["dump_configuration"]
+        parameters = {parameter["name"]: parameter for parameter in dump["parameters"]}
+        self.assertEqual(parameters["configuration"]["requires"], ["effective"])
+        self.assertNotIn("output_schema", dump)
+        self.assertNotIn("dry_run_parameter", dump)
+
+    def test_packaged_binding_dispatches_declared_checks_arguments_and_stdin(self):
+        manifest, tree = self.packaged_binding()
+        dependency, = manifest["dependencies"]
+        self.assertEqual(dependency["id"], SMOKE["dependency"])
+        self.assertEqual(dependency["commands"], ["swift-format"])
+        contribution, = manifest["cli"]
+        self.assertEqual(contribution["id"], SMOKE["contribution"])
+        self.assertEqual(contribution["executable"], {"dependency": dependency["id"]})
+        checks = tree["executable_checks"]
+        self.assertEqual(checks, [
             {"args": ["--version"], "stdout": "6.3.1\n"},
             {"args": ["--experimental-dump-help"],
-             "stdout_sha256": "afce7a2f8c5b0825b90ce7061c6508eb5545b07b1414ed853c23a0fb6ab8c14e"},
+             "stdout_sha256": hashlib.sha256(NATIVE_HELP.read_bytes()).hexdigest()},
         ])
+
+        source = "let café=1\n"
+        filename = "-x y;$.swift"
+        cases = [
+            (SMOKE["command"], SMOKE["arguments"],
+             ["format", "--configuration={}", "--no-color-diagnostics", "--", "-"], "let value=1\n"),
+            ("root", {"offsets": ["0:3", "7:9"], "paths": [filename]},
+             ["--offsets=0:3", "--offsets=7:9", "--", filename], ""),
+            ("lint", {"paths": ["-"], "source": source, "color_diagnostics": True, "strict": True},
+             ["lint", "--color-diagnostics", "--strict", "--", "-"], source),
+            ("help", {"subcommands": ["format"]}, ["help", "--", "format"], ""),
+            ("dump_configuration", {"effective": True, "configuration": "{}"},
+             ["dump-configuration", "--effective", "--configuration={}"], ""),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            peer = Path(temp, "swift-format")
+            peer.write_text(f"""#!{sys.executable}
+import json
+from pathlib import Path
+import sys
+argv = sys.argv[1:]
+stdin = sys.stdin.buffer.read()
+if argv == ["--version"] and not stdin:
+    print("6.3.1")
+elif argv == ["--experimental-dump-help"] and not stdin:
+    sys.stdout.buffer.write(Path({str(NATIVE_HELP)!r}).read_bytes())
+else:
+    print(json.dumps({{"argv": argv, "stdin": stdin.decode("utf-8")}}))
+""", encoding="utf-8")
+            peer.chmod(0o700)
+            bindings = {dependency["id"]: peer}
+            executable = bindings[contribution["executable"]["dependency"]]
+
+            def run(args, stdin=b""):
+                result = subprocess.run([executable, *args], input=stdin, env={}, cwd=temp,
+                                        capture_output=True, check=True, timeout=5)
+                self.assertEqual(result.stderr, b"")
+                return result.stdout
+
+            self.assertEqual(run(checks[0]["args"]), checks[0]["stdout"].encode("utf-8"))
+            self.assertEqual(hashlib.sha256(run(checks[1]["args"])).hexdigest(),
+                             checks[1]["stdout_sha256"])
+            commands = {node["id"]: node for node in tree["commands"]}
+            for name, arguments, argv, stdin in cases:
+                with self.subTest(command=name):
+                    encoded_argv, encoded_stdin = encode_fixture_call(commands[name], arguments)
+                    observed = json.loads(run(encoded_argv, encoded_stdin))
+                    self.assertEqual(observed, {"argv": argv, "stdin": stdin})
+
+    def packaged_binding(self):
+        with zipfile.ZipFile(io.BytesIO(BUILDER.package_bytes(ROOT)[0])) as archive:
+            manifest = tomllib.loads(archive.read("computer-mcp-plugin.toml").decode())
+            self.assertEqual(manifest["id"], SMOKE["plugin"])
+            contribution, = manifest["cli"]
+            self.assertEqual(contribution["tree"]["kind"], "file")
+            return manifest, json.loads(archive.read(contribution["tree"]["path"]))
 
     def test_reproducible_declaration_and_notices_without_executables(self):
         first, manifest = BUILDER.package_bytes(ROOT)

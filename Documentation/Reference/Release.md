@@ -3,7 +3,9 @@
 Release status: [CI](https://github.com/computer-mcp/plugin-swift-format/blob/master/.github/workflows/ci.yml)
 builds candidate archives on pull requests, `master` pushes and manual runs.
 [`release.yml`](https://github.com/computer-mcp/plugin-swift-format/blob/master/.github/workflows/release.yml)
-implements dry runs and publication; native and host acceptance are manual.
+implements dry runs and publication. Both run full interoperability with the
+pinned Host and formatter against the resolved candidate before archive
+verification.
 
 The organization [VERSIONING](https://github.com/computer-mcp/.github/blob/master/VERSIONING.md)
 owns version rules, including tags, version choice and the changelog. This
@@ -51,8 +53,9 @@ revision. CI resolves packages and fails if the lockfile changes. The formatter
 baseline is independent of the exporter's SwiftPM dependency version.
 
 The package builder needs only the Python 3.11 standard library; CI runs its
-tests and build on Python 3.11 and 3.13. Swift tests use recorded native help;
-host installation and real format/lint calls are separate manual acceptance.
+tests and build on Python 3.11 and 3.13. Swift tests run the exporter executable with recorded native help. The
+packaged declaration checks use a formatter double. The Host gates use the
+supported formatter for public calls and real worktree behavior.
 
 ## Derived Metadata and Drift Checks
 
@@ -63,11 +66,10 @@ the same archive bytes from the same source. The builder receipt prints the ID,
 version and SHA-256.
 
 The exporter regenerates `cli-tree.json` from verified native input; the
-generation command is in [the manual](../../README.md#regenerate-and-test).
-Its Swift tests cover generation from recorded help. CI checks the SwiftPM
-lockfile, strict Swift formatting, Swift tests and a release exporter build
-before running the Python package checks; [CONTRIBUTING](../../CONTRIBUTING.md#validation)
-lists those commands.
+generation command is in [the manual](../../README.md#regenerate-the-interface).
+Its Swift tests cover generation from recorded help. The [standard suite](../../CONTRIBUTING.md#validation) checks the SwiftPM lockfile
+and strict formatting, builds the release exporter, runs Swift and Python
+tests, and builds the archive.
 
 ## Candidate, Acceptance and Publication
 
@@ -150,13 +152,13 @@ acceptance record.
 | --- | --- | --- |
 | Version update and check | Edit `computer-mcp-plugin.toml`; `python3 -m unittest discover -s Tests -p 'test_*.py'` | Local checkout |
 | Candidate validation and build | `ci.yml`; locally the commands in [CONTRIBUTING](../../CONTRIBUTING.md#validation), then `python3 scripts/build_package.py dist` | CI or local checkout with Swift toolchain and resolved dependencies |
-| Native and host acceptance | Validate and install the exact archive with the selected host, bind the supported formatter and exercise format/lint calls | Selected host, formatter and authorized project |
+| Native and host acceptance | Run full interoperability via CI or release and validate the exact archive in the selected Host environment | Selected Host, formatter and authorized project |
 | Acceptance and publication | Manual checks above; dispatch `release.yml`, dry run first | Repository Actions; publication also needs a signing key and release write access |
 | Status and interrupted-run recovery | Inspect CI or `release.yml`; follow [Retry](#retry) | Repository Actions |
 | Cleanup | Delete obsolete local output directories and reproducible `.build/` products | Local checkout |
 
 CI keeps candidate artifacts for 14 days. The builder refuses to overwrite a
-different archive. Local package output belongs in ignored `dist/`; remove
+different archive. Local package output defaults to ignored `.build/plugin-test/`; remove
 output and reproducible caches after use unless an acceptance record requires
 retention.
 

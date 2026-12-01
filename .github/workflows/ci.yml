@@ -21,22 +21,14 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.13'
-      - name: Validate exporter and declaration package
-        run: |
-          /usr/bin/swift --version
-          /usr/bin/swift package resolve
-          git diff --exit-code -- Package.resolved
-          /usr/bin/swift format lint --strict --recursive --configuration .swift-format Package.swift Sources Tests
-          /usr/bin/swift test --disable-automatic-resolution
-          /usr/bin/swift build -c release --disable-automatic-resolution
-          python3 -m unittest discover -s Tests -p 'test_*.py'
-          python3 scripts/build_package.py dist > package-receipt.json
+      - name: Run standard plugin suite
+        run: /usr/bin/time -p bash scripts/test.sh dist
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: swift-format-plugin-${{ github.sha }}
           path: |
             dist/swift-format.zip
-            package-receipt.json
+            dist/package-receipt.json
           if-no-files-found: error
           retention-days: 14
   minimum-python:
@@ -53,8 +45,32 @@ jobs:
         run: |
           python3 -m unittest discover -s Tests -p 'test_*.py'
           python3 scripts/build_package.py dist
-  host-consumer:
-    runs-on: macos-latest
+  interop-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Determine whether to run full interoperability
+        id: scope
+        shell: bash
+        run: |
+          required=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changes=$(git diff --name-only HEAD^1 HEAD -- computer-mcp-plugin.toml cli-tree.json \
+              Package.swift Package.resolved Sources scripts Tests .github/computer-mcp-host.sha \
+              .github/workflows/ci.yml .github/workflows/release.yml)
+            if [[ -z "$changes" ]]; then required=false; fi
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+  interop:
+    needs: interop-scope
+    if: needs.interop-scope.outputs.required == 'true'
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -63,29 +79,20 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.13'
-      - name: Verify deterministic consumer against pinned Host source
-        shell: bash
+      - name: Verify the archived plugin against pinned Host and formatter
+        run: bash scripts/check_interop.sh
+  host-package-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require shared Host package smoke
         run: |
-          host_revision=$(cat .github/computer-mcp-host.sha)
-          [[ "$host_revision" =~ ^[0-9a-f]{40}$ && "$host_revision" != 0000000000000000000000000000000000000000 ]]
-          plugin_revision=$(git rev-parse HEAD)
-          host_checkout="$RUNNER_TEMP/computer-mcp-host"
-          git init "$host_checkout"
-          git -C "$host_checkout" fetch --no-tags --depth=1 https://github.com/computer-mcp/computer-mcp.git "$host_revision"
-          git -C "$host_checkout" checkout --detach FETCH_HEAD
-
-          evidence=.build/host-check/deterministic
-          if ! python3 -B scripts/check_host.py \
-            --host-source "$host_checkout" --host-sha "$host_revision" \
-            --plugin-source "$PWD" --plugin-sha "$plugin_revision" \
-            --mode deterministic --timeout 1500; then
-            if [[ -f "$evidence/swift-test.log" ]]; then cat "$evidence/swift-test.log"; fi
-            exit 1
-          fi
-          cat "$evidence/receipt.json"
+          echo "::error::Wire the Host-owned package smoke driver to Tests/Fixtures/formatter-smoke.json."
+          exit 1
   validate:
     if: always()
-    needs: [package, minimum-python, host-consumer]
+    needs: [package, minimum-python, interop-scope, interop, host-package-smoke]
     uses: computer-mcp/github-workflows/.github/workflows/result.yml@fd25fcface41732fda099017c6945912366fc7c1
     with:
       needs-json: ${{ toJSON(needs) }}
+      optional-jobs: ${{ needs.interop-scope.outputs.required == 'false' && '["interop"]' || '[]' }}

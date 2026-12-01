@@ -82,8 +82,8 @@ exceptions. The plugin does not choose storage paths or implement enforcement.
 Disabling or revoking the provider ends its authority; reapproval cannot revive
 an execution admitted under earlier authority.
 
-Consumer verification lives in `Tests/Fixtures/SwiftFormatHostIntegrationTests.swift.txt`
-and runs through `scripts/check_host.py` against an explicit host checkout and full
-commit SHA. Deterministic peer boundary tests and real formatter behavior are
-separate cases; a synthetic connection denial is not a native formatter result.
-See [Contributing](../../CONTRIBUTING.md) for inputs and cleanup.
+The standard suite exercises the archived manifest and CLI binding with a
+formatter double. The full Host interop fixture consumes the archive with the
+real pinned formatter and covers its behavior on a Host-created worktree.
+See [Contributing](../../CONTRIBUTING.md#host-verification) for the package
+smoke, interop inputs and cleanup.

@@ -1,0 +1,18 @@
+{
+  "plugin": "swift-format",
+  "contribution": "format",
+  "command": "format",
+  "dependency": "formatter",
+  "arguments": {
+    "configuration": "{}",
+    "color_diagnostics": false,
+    "paths": ["-"],
+    "source": "let value=1\n"
+  },
+  "expected": {
+    "exit_code": 0,
+    "stdout": "let value = 1\n",
+    "stderr": "",
+    "timed_out": false
+  }
+}
