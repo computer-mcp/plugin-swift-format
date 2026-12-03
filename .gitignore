@@ -7,5 +7,5 @@ package-receipt.json
 dist/
 /.agent/*
 !/.agent/instructions/
-!/.agent/agents.json
+!/.agent/agents.yaml
 !/.agent/agents.resolved
