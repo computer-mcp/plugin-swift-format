@@ -16,11 +16,13 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: computer-mcp/github-workflows/.github/workflows/plugin-release.yml@d1235cc8d2d86df99770c30b5a0b64469085e931
+    uses: computer-mcp/github-workflows/.github/workflows/plugin-release.yml@46a24bd92aed806eeea4aa870e7e402cad956204
     with:
+      require_immutable_release: false
       ref: ${{ inputs.ref }}
       publish: ${{ inputs.publish }}
-      build: python3 scripts/build_package.py
+      runner: macos-26
+      build: bash scripts/check_interop.sh && python3 scripts/build_package.py
       ci_artifact: swift-format-plugin-${commit}
   notify-catalog:
     needs: release

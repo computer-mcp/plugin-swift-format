@@ -6,62 +6,66 @@ external dependencies and credentials.
 
 ## Validation
 
-CI runs these checks; run them before opening a pull request:
+On macOS, point `COMPUTER_MCP_TEST_HOST` at the shared prebuilt Host
+fixture for the revision in
+[.github/computer-mcp-host.sha](.github/computer-mcp-host.sha). Set
+`FORMATTER_EXECUTABLE` to an absolute path to the supported `swift-format`.
+Run the standard suite from the plugin checkout:
 
 ```sh
-swift package resolve && git diff --exit-code -- Package.resolved
-swift format lint --strict --recursive --configuration .swift-format Package.swift Sources Tests
-swift test --disable-automatic-resolution
-swift build -c release --disable-automatic-resolution
-python3 -m unittest discover -s Tests -p 'test_*.py'
-python3 scripts/build_package.py OUTPUT_DIRECTORY
+/usr/bin/time -p bash scripts/test.sh
 ```
 
-CI also repeats the Python tests and package build on Python 3.11. Exercise help, valid input and invalid input from outside the checkout. Keep command output contracts and generated resources covered by tests.
+The suite checks the Swift lockfile, lints Swift, builds and tests the exporter,
+runs the portable package checks, and builds the archive and receipt. The
+shared Host fixture installs that archive, binds `formatter`, and invokes the
+advertised CLI command with the
+[formatter smoke input](Tests/Fixtures/formatter-smoke.json). CI provisions
+the fixture and formatter before running the same command with `dist` as its
+output directory. To verify an explicit prebuilt Host candidate, pass
+`--host-revision FULL_SHA` before the optional output directory.
 
-## Host consumer verification
+Run the portable suite with Python 3.11 or newer:
 
-Use an isolated, clean host checkout at the reviewed full 40-character commit.
-The plugin checkout must also be clean at its supplied commit. The driver adds
-one consumer-owned Swift fixture to the host test target for the run and removes
-it afterward; it refuses an existing fixture. It never fetches, installs a
-formatter or uses the installed App. Supply the actual existing Swift 6.3.1
-formatter path explicitly for native cases.
+```sh
+bash scripts/test-package.sh
+```
+
+Both commands accept an output directory and default to `.build/plugin-test`.
+Use a fresh ignored output directory after changing a packaged file because the
+builder preserves a different existing archive.
+
+## Host verification
+
+Full interoperability runs against the public commit in
+[.github/computer-mcp-host.sha](.github/computer-mcp-host.sha) and the formatter
+baseline declared by the CLI tree. CI runs it for changes to plugin contracts,
+implementation, tests, and their workflows, for every default-branch push, and
+on manual dispatch. Release also runs it against the exact release candidate.
+
+To run the same full interop locally, use clean, separate plugin and Host
+checkouts at their reviewed revisions and supply an existing formatter by
+absolute path:
 
 ```sh
 python3 -B scripts/check_host.py \
-  --host-source "$HOST_TEST_SOURCE" --host-sha "$REVIEWED_HOST_SHA" \
-  --plugin-source "$FORMAT_PLUGIN_SOURCE" --plugin-sha "$FORMAT_PLUGIN_SHA" \
-  --mode deterministic
-python3 -B scripts/check_host.py \
-  --host-source "$HOST_TEST_SOURCE" --host-sha "$REVIEWED_HOST_SHA" \
-  --plugin-source "$FORMAT_PLUGIN_SOURCE" --plugin-sha "$FORMAT_PLUGIN_SHA" \
-  --formatter "$FORMATTER_EXECUTABLE" --mode native
+  --host-source "$HOST_TEST_SOURCE" --host-sha "$(cat .github/computer-mcp-host.sha)" \
+  --plugin-source "$PWD" --plugin-sha "$(git rev-parse HEAD)" \
+  --formatter "$FORMATTER_EXECUTABLE"
 ```
 
-The driver invokes SwiftPM’s native build system from the host root. Its bounded
-run writes the test log, case evidence and success receipt under the plugin
-checkout’s ignored `.build/host-check/<mode>/` directory. Nonzero exits, missing
-case evidence, changed inputs, timeouts and unconfirmed process cleanup fail
-verification. Native cases must execute for verification to pass. Retain receipts
-with the owning task’s evidence, then remove the ignored output directory when no
-longer required. If a timeout interrupts host cleanup, retain the fixture root
-named in the log for host execution recovery.
-A failed or interrupted run has no success receipt and does not confirm that
-isolated host executions have exited.
-
-Deterministic cases exercise CLI admission, compatibility rejection before target
-dispatch, container placement, outside-write/symlink/network denial and revocation.
-Native cases format files in a host-created worktree, lint, print help and
-configuration, and attempt writes outside that worktree with network none.
-The test removes its own disposable worktrees through the host and joins process
-cleanup before removing temporary state. The macOS CI job runs the deterministic
-mode against the public Host source commit in
-[.github/computer-mcp-host.sha](.github/computer-mcp-host.sha) and the plugin
-commit actually checked out by CI. For the same check locally, set
-`REVIEWED_HOST_SHA` from that pin and `FORMAT_PLUGIN_SHA` from the clean plugin
-checkout's `git rev-parse HEAD`. Native mode is run separately with the explicit
-formatter binding.
+The driver builds and opens the candidate package, temporarily adds the
+consumer fixture to the Host test target, and runs the Host's native SwiftPM
+build. The native cases exercise format, lint, help, configuration and
+outside-worktree behavior in a Host-created project. They also verify that
+the caller and provider each need Project write, the caller needs Plugin use,
+and provider approval is required before dispatch. A formatter probe checks
+that version and native-export mismatches stop dispatch and that revocation
+reaps an in-flight call before a fresh approval can admit another. A receipt
+records the candidate SHAs, archive digest, completed cases and successful cleanup under
+`.build/host-check/native/`. Missing cases, changed inputs, process failures
+and timeouts fail the check. If a timeout interrupts cleanup, preserve the
+fixture root named in the log for Host execution recovery.
 
 ## Documentation
 

@@ -24,7 +24,7 @@ class DriverTests(unittest.TestCase):
         self.root = Path(self.temporary.name).resolve()
         self.host = self.root / "host"
         self.plugin = self.root / "plugin"
-        self.output = self.plugin / ".build/host-check/deterministic"
+        self.output = self.plugin / ".build/host-check/native"
         (self.host / "Tests/ComputerMCPMacOSTests").mkdir(parents=True)
         (self.plugin / "Tests/Fixtures").mkdir(parents=True)
         self.source = self.plugin / "Tests/Fixtures" / (DRIVER.FIXTURE + ".txt")
@@ -32,28 +32,41 @@ class DriverTests(unittest.TestCase):
         self.target = self.host / "Tests/ComputerMCPMacOSTests" / DRIVER.FIXTURE
         for name in ("computer-mcp-plugin.toml", "cli-tree.json"):
             (self.plugin / name).write_text("unchanged input")
+        self.native_help = self.plugin / DRIVER.NATIVE_HELP
+        self.native_help.parent.mkdir(parents=True)
+        self.native_help.write_text("native interface fixture")
+        self.formatter = self.root / "formatter"
+        self.formatter.touch(mode=0o700)
         self.args = argparse.Namespace(host_source=self.host, host_sha="a" * 40,
                                        plugin_source=self.plugin, plugin_sha="b" * 40,
-                                       formatter=None, mode="deterministic", timeout=2)
+                                       formatter=self.formatter, timeout=2)
 
     def execute(self, runner):
+        def run_command(command, cwd, environment, log, timeout):
+            if command[1] == "build":
+                self.assertEqual(command[-2:], ["--product", "computer-mcp-execution-bootstrap"])
+                return
+            return runner(command, cwd, environment, log, timeout)
+
         with patch.object(DRIVER, "verify_source"), patch.object(DRIVER, "git", return_value="ignored"), \
-                patch.object(DRIVER, "run_process", side_effect=runner), \
+                patch.object(DRIVER, "unpack_candidate", return_value=(self.plugin, "archive-digest")), \
+                patch.object(DRIVER, "run_process", side_effect=run_command), \
                 contextlib.redirect_stdout(io.StringIO()):
             DRIVER.run(self.args)
 
     def evidence(self, environment, cases=None):
         Path(environment["COMPUTER_MCP_FORMATTER_EVIDENCE"]).write_text(json.dumps({
-            "mode": self.args.mode, "cases": list(cases or DRIVER.CASES[self.args.mode])}))
+            "cases": list(DRIVER.CASES if cases is None else cases)}))
 
     def test_success_runs_explicit_host_and_removes_fixture(self):
         def runner(command, cwd, environment, log, timeout):
             self.assertEqual(cwd, self.host)
-            self.assertEqual(command, ["/usr/bin/swift", "test", "--build-system", "native",
-                                      "--no-parallel", "--filter", "SwiftFormatHostIntegrationTests"])
+            self.assertEqual(command, ["/usr/bin/swift", "test", "--build-system", "swiftbuild",
+                                      "--test-product", "ComputerMCPMacOSTests", "--no-parallel", "--filter", "SwiftFormatHostIntegrationTests"])
             self.assertEqual(self.target.read_bytes(), self.source.read_bytes())
             self.assertEqual(environment["COMPUTER_MCP_FORMATTER_PLUGIN"], str(self.plugin))
-            self.assertNotIn("COMPUTER_MCP_FORMATTER_EXECUTABLE", environment)
+            self.assertEqual(environment["COMPUTER_MCP_FORMATTER_EXECUTABLE"], str(self.formatter))
+            self.assertEqual(environment["COMPUTER_MCP_FORMATTER_NATIVE_HELP"], str(self.native_help))
             self.assertEqual(log, self.output / "swift-test.log")
             self.assertEqual(Path(environment["COMPUTER_MCP_FORMATTER_EVIDENCE"]),
                              self.output / "cases.json")
@@ -64,17 +77,16 @@ class DriverTests(unittest.TestCase):
         receipt = json.loads((self.output / "receipt.json").read_text())
         self.assertEqual(receipt["host_sha"], "a" * 40)
         self.assertEqual(receipt["cleanup"], "confirmed")
+        self.assertEqual(receipt["archive_sha256"], "archive-digest")
         self.assertEqual(receipt["inputs_sha256"][str(self.source)], DRIVER.digest(self.source))
+        self.assertEqual(receipt["inputs_sha256"][str(self.native_help)], DRIVER.digest(self.native_help))
 
     def test_missing_or_incomplete_evidence_is_not_a_pass(self):
-        for kind in ("missing", "incomplete", "wrong-mode"):
+        for kind in ("missing", "incomplete"):
             with self.subTest(kind=kind):
                 def runner(command, cwd, environment, log, timeout):
                     if kind == "incomplete":
-                        self.evidence(environment, ["admission"])
-                    elif kind == "wrong-mode":
-                        Path(environment["COMPUTER_MCP_FORMATTER_EVIDENCE"]).write_text(
-                            '{"mode":"native","cases":[]}')
+                        self.evidence(environment, DRIVER.CASES - {"provider-revocation"})
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     self.execute(runner)
                 self.assertFalse(self.target.exists())
@@ -95,7 +107,7 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(self.target.read_text(), "someone else's fixture")
 
     def test_missing_native_binding_is_rejected(self):
-        self.args.mode = "native"
+        self.formatter.unlink()
         with self.assertRaisesRegex(ValueError, "--formatter"):
             self.execute(lambda *args: self.fail("must not execute"))
         self.assertFalse(self.target.exists())
